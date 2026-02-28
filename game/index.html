@@ -1,0 +1,857 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="UTF-8">
+<title>vibe coding's super mario</title>
+<style>
+* { margin:0; padding:0; box-sizing:border-box; }
+body {
+  background:#0d0d1a;
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  justify-content:center;
+  height:100vh;
+  overflow:hidden;
+  font-family:'Courier New',monospace;
+}
+canvas {
+  image-rendering:pixelated;
+  image-rendering:crisp-edges;
+  max-width:100vw;
+  max-height:calc(100vh - 28px);
+  display:block;
+}
+#hint {
+  color:#4a5568;
+  font-size:11px;
+  margin-top:6px;
+  text-align:center;
+  user-select:none;
+}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hint">← → 移动 &nbsp;|&nbsp; ↑ / Space 跳跃 &nbsp;|&nbsp; 跳起顶「?」块 &nbsp;|&nbsp; Enter / Space 关闭弹窗</div>
+<script>
+'use strict';
+const cv = document.getElementById('c');
+const cx = cv.getContext('2d');
+const W = 800, H = 480, T = 32;
+
+function resize() {
+  const s = Math.min(window.innerWidth / W, (window.innerHeight - 28) / H);
+  cv.style.width  = Math.floor(W * s) + 'px';
+  cv.style.height = Math.floor(H * s) + 'px';
+  cv.width = W; cv.height = H;
+  cx.imageSmoothingEnabled = false;
+}
+resize();
+window.addEventListener('resize', resize);
+
+// ─── CONTENT (presentation_script.md 标题顺序) ────────────────────────────────────────────
+const CONTENT = [
+  {hdr:true,  title:'🎮  1  AI 科普'},
+  {title:'1.1  Transformer 架构'},
+  {title:'1.2  模型参数'},
+  {title:'1.3  Token 与 Tokenization'},
+  {title:'1.4  上下文窗口 (Context Window)'},
+  {title:'1.5  幻觉 (Hallucination)'},
+  {title:'1.6  RAG 检索增强生成'},
+  {hdr:true,  title:'🤖  2  模型介绍'},
+  {title:'2.1  主流模型对比'},
+  {title:'2.2  Agent（智能体）'},
+  {title:'2.3  Rules（规则文件）'},
+  {title:'2.4  MCP（模型上下文协议）'},
+  {title:'2.5  Memory（记忆系统）'},
+  {title:'2.6  Skills（技能/工具）'},
+  {title:'2.7  Prompt 工程'},
+  {title:'2.8  蜂群（Swarm）'},
+  {title:'2.9  Agent 智能编排'},
+  {hdr:true,  title:'🛠️  3  常用工具'},
+  {title:'3.1  IDE（集成开发环境）'},
+  {title:'3.2  CLI（命令行工具）'},
+  {title:'3.3  Plugin（插件）'},
+  {hdr:true,  title:'💡  4  常用技巧'},
+  {title:'4.1  如何选择正确的模型'},
+  {title:'4.2  如何让多 Agent 协同工作'},
+  {title:'4.3  如何合理规划 Token 成本'},
+  {title:'4.4  如何高效提问'},
+  {hdr:true,  title:'🤔  5  常见问题与思考'},
+  {title:'5.1  封装 Skills 有什么优势？'},
+  {title:'5.2  为什么要深度使用 AI'},
+  {title:'5.3  是否完全信任 AI 编写的代码？'},
+  {title:'5.4  我们和 AI 的关系是什么？'},
+  {title:'5.5  AI Coding 时代，增强哪些能力？'},
+  {title:'5.6  如何统一开发规范'},
+  {hdr:true,  title:'🔧  6  cursor 在实际工作的的使用技巧分享'},
+  {hdr:true,  title:'🔮  7  其他'},
+  {title:'7.1  OpenClaw（内部 AI 机器人）'},
+  {title:'7.2  AI Coding 的未来展望'},
+  {special:true, title:'🎉  感谢大家的参与！'},
+];
+const TOTAL = CONTENT.length; // 37
+
+// ─── LAYOUT ──────────────────────────────────────────────────────────────────
+const GND_Y   = 13 * T;           // 416 — top of ground surface
+const BS = Math.round(T * 1.2);              // 38  — block draw/collision size (T×1.2)
+const MW = 34, MH = 38;                       // Mario size (28/32 × 1.2)
+const BLK_X   = Math.round(W / 2 - BS / 2); // 381 — ? block left edge (centered)
+const BLK_Y   = 7 * T;            // 224 — block top edge
+const BLOCK_GAP = T * 3;          //  96 — visual gap between blocks
+const BACK_X  = BLK_X - BLOCK_GAP - BS; // 247 — ◀ back block (96px gap left of ? left edge)
+const STAR_X  = BLK_X + BS + BLOCK_GAP; // 515 — ⭐ star block (96px gap right of ? right edge)
+
+const ITEM_W = 28, ITEM_H = 28;   // star item sprite size
+
+// ─── AUDIO ───────────────────────────────────────────────────────────────────
+let _ac = null;
+function _ensureAc() {
+  if (!_ac) _ac = new (window.AudioContext || window.webkitAudioContext)();
+  if (_ac.state === 'suspended') _ac.resume();
+  return _ac;
+}
+function playBlockSound() {   // ? block — short rising "coin" beep
+  if (!soundEnabled) return;
+  try {
+    const ac = _ensureAc(), t = ac.currentTime;
+    const osc = ac.createOscillator(), g = ac.createGain();
+    osc.connect(g); g.connect(ac.destination);
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(660, t);
+    osc.frequency.exponentialRampToValueAtTime(1320, t + 0.08);
+    g.gain.setValueAtTime(0.22, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.14);
+    osc.start(t); osc.stop(t + 0.14);
+  } catch (e) {}
+}
+function playBackSound() {    // ◀ block — descending "undo" tone
+  if (!soundEnabled) return;
+  try {
+    const ac = _ensureAc(), t = ac.currentTime;
+    const osc = ac.createOscillator(), g = ac.createGain();
+    osc.connect(g); g.connect(ac.destination);
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(660, t);
+    osc.frequency.exponentialRampToValueAtTime(330, t + 0.12);
+    g.gain.setValueAtTime(0.18, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.18);
+    osc.start(t); osc.stop(t + 0.18);
+  } catch (e) {}
+}
+function playItemSound() {    // ⭐ block — three-note ascending fanfare
+  if (!soundEnabled) return;
+  try {
+    const ac = _ensureAc(), t = ac.currentTime;
+    const osc = ac.createOscillator(), g = ac.createGain();
+    osc.connect(g); g.connect(ac.destination);
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(440, t);
+    osc.frequency.setValueAtTime(660, t + 0.07);
+    osc.frequency.setValueAtTime(880, t + 0.14);
+    g.gain.setValueAtTime(0.2, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.28);
+    osc.start(t); osc.stop(t + 0.28);
+  } catch (e) {}
+}
+
+function playCrowScream() {   // 乌鸦被打：两声短促 Caw + 下坠拖尾
+  if (!soundEnabled) return;
+  try {
+    const ac = _ensureAc(), t = ac.currentTime;
+    // 两声 "Caw Caw"（锯齿波，先小幅上扬再下落，模拟真实乌鸦叫）
+    [0, 0.22].forEach((dt, i) => {
+      const osc = ac.createOscillator(), g = ac.createGain();
+      osc.connect(g); g.connect(ac.destination);
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(460 - i * 40, t + dt);
+      osc.frequency.linearRampToValueAtTime(560 - i * 40, t + dt + 0.04);
+      osc.frequency.exponentialRampToValueAtTime(300, t + dt + 0.16);
+      g.gain.setValueAtTime(0.01, t + dt);
+      g.gain.linearRampToValueAtTime(0.3, t + dt + 0.03);
+      g.gain.exponentialRampToValueAtTime(0.001, t + dt + 0.18);
+      osc.start(t + dt); osc.stop(t + dt + 0.19);
+    });
+    // 下坠拖尾（被打晕后惨叫着坠落）
+    const osc2 = ac.createOscillator(), g2 = ac.createGain();
+    osc2.connect(g2); g2.connect(ac.destination);
+    osc2.type = 'sawtooth';
+    osc2.frequency.setValueAtTime(360, t + 0.42);
+    osc2.frequency.exponentialRampToValueAtTime(90, t + 0.95);
+    g2.gain.setValueAtTime(0.22, t + 0.42);
+    g2.gain.exponentialRampToValueAtTime(0.001, t + 0.95);
+    osc2.start(t + 0.42); osc2.stop(t + 0.95);
+  } catch (e) {}
+}
+
+// ─── STATE ───────────────────────────────────────────────────────────────────
+let gameState = 'title';  // 'title' | 'playing' | 'popup' | 'complete'
+let hitCount, mario, block, backBlock, starBlock, coin, popup, starItems;
+let crow = { x: -32, y: 110, vx: 1.5, frame: 0, ft: 0, wait: 0, phase: 'fly', vy: 0 };
+let soundEnabled = true;
+
+function initGame() {
+  hitCount  = 0;
+  coin      = null;
+  popup     = null;
+  starItems = [];
+  block     = { bumpOff: 0, bumpTimer: 0, bumpDir: 1 };
+  backBlock = { bumpOff: 0, bumpTimer: 0, bumpDir: 1 };
+  starBlock = { bumpOff: 0, bumpTimer: 0, bumpDir: 1 };
+  mario     = { x: 180, y: GND_Y - MH, vx: 0, vy: 0, onGround: true, dir: 1, frame: 0, ft: 0 };
+}
+
+// ─── INPUT ───────────────────────────────────────────────────────────────────
+const K = {}, P = {};
+document.addEventListener('keydown', e => {
+  if (!K[e.key]) P[e.key] = true;
+  K[e.key] = true;
+  if (e.key === 'm' || e.key === 'M') soundEnabled = !soundEnabled;
+  if ([' ', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) e.preventDefault();
+});
+document.addEventListener('keyup', e => { K[e.key] = false; });
+document.getElementById('c').addEventListener('click', e => {
+  const rect = e.target.getBoundingClientRect();
+  const mx = (e.clientX - rect.left) * (W / rect.width);
+  const my = (e.clientY - rect.top)  * (H / rect.height);
+  if (mx >= W - 36 && mx <= W && my >= 0 && my <= 30) soundEnabled = !soundEnabled;
+});
+
+// ─── PHYSICS ─────────────────────────────────────────────────────────────────
+const GRAVITY = 0.55, JUMP_V = -14, SPEED = 3.5;
+
+// 纯速度方向判断，消除边角 ox/oy 误判
+// extraL: 向左扩展 hit_below 检测宽度（像素），用于补偿横向漂移
+function collideBlock(bx, extraL = 0) {
+  const bR = bx + BS, bB = BLK_Y + BS;
+  const mR = mario.x + MW, mB = mario.y + MH;
+  if (mario.vy <= 0) {
+    // 向上运动 → 从下方顶（检测区向左扩展 extraL）
+    if (mario.x < bR && mR > bx - extraL && mario.y < bB && mB > BLK_Y) {
+      mario.y = bB; mario.vy = 0;
+      return 'hit_below';
+    }
+    return false;
+  } else {
+    // 向下运动 → 落在顶部（使用标准精准范围）
+    if (mario.x >= bR || mR <= bx || mario.y >= bB || mB <= BLK_Y) return false;
+    mario.y = BLK_Y - MH; mario.vy = 0; mario.onGround = true;
+    return 'land';
+  }
+}
+
+// ─── UPDATE ──────────────────────────────────────────────────────────────────
+function update() {
+  if (gameState === 'title') {
+    if (P['Enter'] || P[' ']) { initGame(); gameState = 'playing'; }
+    Object.keys(P).forEach(k => delete P[k]);
+    return;
+  }
+  if (gameState === 'complete') {
+    if (P['Enter'] || P[' ']) gameState = 'title';
+    Object.keys(P).forEach(k => delete P[k]);
+    return;
+  }
+  if (gameState === 'popup') {
+    if (P['Enter'] || P[' ']) {
+      popup = null;
+      coin  = null;
+      gameState = (hitCount >= TOTAL) ? 'complete' : 'playing';
+    }
+    // Still update coin particles in popup state
+    if (coin && coin.phase === 'burst') updateBurst();
+    updateCrow();
+    Object.keys(P).forEach(k => delete P[k]);
+    return;
+  }
+
+  // ── PLAYING ──
+  if (K['ArrowLeft'])        { mario.vx = -SPEED; mario.dir = -1; }
+  else if (K['ArrowRight'])  { mario.vx =  SPEED; mario.dir =  1; }
+  else                         mario.vx = 0;
+
+  if ((P['ArrowUp'] || P[' ']) && mario.onGround) {
+    mario.vy = JUMP_V; mario.onGround = false;
+  }
+
+  mario.vy += GRAVITY;
+  mario.x  += mario.vx;
+  mario.y  += mario.vy;
+  mario.x   = Math.max(0, Math.min(W - MW, mario.x));
+  mario.onGround = false;
+
+  if (mario.y + MH >= GND_Y) {
+    mario.y = GND_Y - MH; mario.vy = 0; mario.onGround = true;
+  }
+
+  // Block collision
+  const res = collideBlock(BLK_X);
+  if (res === 'hit_below' && coin === null && popup === null) {
+    const item = CONTENT[hitCount];
+    hitCount++;
+    coin = { x: BLK_X + BS / 2, y: BLK_Y, vy: -13, phase: 'rise', scale: 1.0, particles: [], item, spin: 0 };
+    block.bumpTimer = 12; block.bumpDir = 1; block.bumpOff = 0;
+    playBlockSound();
+  }
+
+  // Back block collision — go back one step
+  const resBack = collideBlock(BACK_X, T);
+  if (resBack === 'hit_below' && coin === null && popup === null && hitCount > 1) {
+    hitCount--;
+    const item = CONTENT[hitCount - 1];
+    coin = { x: BACK_X + BS / 2, y: BLK_Y, vy: -13, phase: 'rise', scale: 1.0, particles: [], item, spin: 0 };
+    backBlock.bumpTimer = 12; backBlock.bumpDir = 1; backBlock.bumpOff = 0;
+    playBackSound();
+  }
+
+  // Star block collision — spawn random item (no limit on concurrent items)
+  const resStar = collideBlock(STAR_X);
+  if (resStar === 'hit_below') {
+    const types = ['coin', 'mushroom', 'turtle', 'frog', 'crab'];
+    const type  = types[Math.floor(Math.random() * 5)];
+    starItems.push({ type, x: STAR_X + BS / 2, y: BLK_Y - ITEM_H, vy: -10, vx: 0, phase: 'air', rot: 0, hopTimer: 0 });
+    starBlock.bumpTimer = 12; starBlock.bumpDir = 1; starBlock.bumpOff = 0;
+    playItemSound();
+  }
+
+  // Star items physics
+  for (const si of starItems) {
+    if (si.phase === 'air') {
+      si.y += si.vy;
+      si.vy += GRAVITY;
+      if (si.y + ITEM_H >= GND_Y) {
+        si.y = GND_Y - ITEM_H;
+        si.vy = 0;
+        const dir = Math.random() < 0.5 ? -1 : 1;
+        si.vx = dir * (si.type === 'coin' ? 4 : si.type === 'turtle' ? 1 : si.type === 'crab' ? 3 : si.type === 'frog' ? 4 : 2);
+        si.phase = 'walk';
+        if (si.type === 'frog') si.hopTimer = 5;
+      }
+    } else if (si.phase === 'walk') {
+      if (si.type === 'frog') {
+        if (si.vy < 0 || si.y < GND_Y - ITEM_H) {
+          // 跳跃中：施加重力 + 水平移动
+          si.y += si.vy;
+          si.vy += GRAVITY;
+          si.x += si.vx;
+          if (si.y + ITEM_H >= GND_Y) { si.y = GND_Y - ITEM_H; si.vy = 0; si.hopTimer = 16; }
+        } else {
+          // 落地等待：倒计时后起跳
+          si.hopTimer--;
+          if (si.hopTimer <= 0) si.vy = -9;
+        }
+      } else {
+        si.x += si.vx;
+        if (si.type === 'coin') si.rot += si.vx / 13;
+      }
+    }
+    // 检测道具是否击中乌鸦
+    if (crow.phase === 'fly' && crow.wait === 0) {
+      const iL = si.x - ITEM_W / 2, iR = si.x + ITEM_W / 2;
+      const cR = crow.x + 32, cB = crow.y + 12;
+      if (iR > crow.x && iL < cR && si.y + ITEM_H > crow.y && si.y < cB) {
+        crow.phase = 'knocked';
+        crow.vy = -3;
+        playCrowScream();
+      }
+    }
+  }
+  starItems = starItems.filter(si => si.x > -ITEM_W - 10 && si.x < W + ITEM_W + 10);
+
+  // Bump animation (? block)
+  if (block.bumpTimer > 0) {
+    block.bumpOff += block.bumpDir * (block.bumpTimer > 6 ? -2 : 2);
+    block.bumpTimer--;
+    if (block.bumpTimer === 0) block.bumpOff = 0;
+  }
+  // Bump animation (back block)
+  if (backBlock.bumpTimer > 0) {
+    backBlock.bumpOff += backBlock.bumpDir * (backBlock.bumpTimer > 6 ? -2 : 2);
+    backBlock.bumpTimer--;
+    if (backBlock.bumpTimer === 0) backBlock.bumpOff = 0;
+  }
+  // Bump animation (star block)
+  if (starBlock.bumpTimer > 0) {
+    starBlock.bumpOff += starBlock.bumpDir * (starBlock.bumpTimer > 6 ? -2 : 2);
+    starBlock.bumpTimer--;
+    if (starBlock.bumpTimer === 0) starBlock.bumpOff = 0;
+  }
+
+  // Coin animation
+  if (coin) {
+    if (coin.phase === 'rise') {
+      coin.y  += coin.vy;
+      coin.vy += 0.55;
+      coin.spin++;
+      if (coin.vy >= 0) { coin.phase = 'grow'; coin.vy = 0; }
+    } else if (coin.phase === 'grow') {
+      coin.scale += 0.18;
+      coin.spin++;
+      if (coin.scale >= 4.0) {
+        coin.phase = 'burst';
+        spawnParticles();
+        popup      = { title: coin.item.title, hdr: !!coin.item.hdr, special: !!coin.item.special };
+        gameState  = 'popup';
+      }
+    }
+  }
+
+  // Walk animation
+  if (mario.onGround && Math.abs(mario.vx) > 0.1) {
+    if (++mario.ft > 8) { mario.frame = (mario.frame % 2) + 1; mario.ft = 0; }
+  } else {
+    mario.frame = mario.onGround ? 0 : 2; mario.ft = 0;
+  }
+
+  updateCrow();
+  Object.keys(P).forEach(k => delete P[k]);
+}
+
+function spawnParticles() {
+  coin.particles = [];
+  const colors = ['#ffd700', '#ffee44', '#fff8a0', '#ffffff', '#ffa500', '#ffe066'];
+  for (let i = 0; i < 24; i++) {
+    const angle = (i / 24) * Math.PI * 2 + (Math.random() - 0.5) * 0.3;
+    const spd   = 2 + Math.random() * 7;
+    const type  = i % 6 === 0 ? 'star' : 'square';
+    coin.particles.push({
+      x: coin.x, y: coin.y,
+      vx: Math.cos(angle) * spd,
+      vy: Math.sin(angle) * spd - 4,
+      size: type === 'star' ? 10 + Math.random() * 6 : 3 + Math.random() * 7,
+      alpha: 1.0,
+      color: colors[Math.floor(Math.random() * colors.length)],
+      type,
+    });
+  }
+}
+
+function updateBurst() {
+  for (const p of coin.particles) {
+    p.x += p.vx; p.y += p.vy; p.vy += 0.25; p.alpha -= 0.018;
+  }
+  coin.particles = coin.particles.filter(p => p.alpha > 0);
+}
+
+function updateCrow() {
+  if (crow.phase === 'knocked') {
+    crow.x += crow.vx;
+    crow.y += crow.vy;
+    crow.vy += GRAVITY;
+    if (crow.y > H + 40) {
+      // 落出屏幕后重置，等待一段时间再飞回来
+      crow.x = -32; crow.y = 110; crow.vx = 1.5;
+      crow.frame = 0; crow.ft = 0; crow.wait = 90; crow.phase = 'fly'; crow.vy = 0;
+    }
+    return;
+  }
+  if (crow.wait > 0) { crow.wait--; return; }
+  crow.x += crow.vx;
+  if (++crow.ft > 18) { crow.frame ^= 1; crow.ft = 0; }
+  if (crow.x > W + 32) { crow.x = -32; crow.wait = 60; }
+}
+
+// ─── DRAW HELPERS ────────────────────────────────────────────────────────────
+function fillRect(x, y, w, h, color) {
+  cx.fillStyle = color;
+  cx.fillRect(Math.round(x), Math.round(y), w, h);
+}
+
+function drawMario(x, y, dir, frame) {
+  cx.save();
+  const rx = Math.round(x), ry = Math.round(y);
+  if (dir < 0) { cx.translate(rx + MW, ry); cx.scale(-1.2, 1.2); }
+  else          { cx.translate(rx, ry);      cx.scale( 1.2, 1.2); }
+  // Hat
+  cx.fillStyle = '#e52222'; cx.fillRect(4, 0, 20, 8); cx.fillRect(0, 6, 28, 4);
+  // Face
+  cx.fillStyle = '#f5a44a'; cx.fillRect(2, 10, 24, 14);
+  // Eyes
+  cx.fillStyle = '#000'; cx.fillRect(16, 12, 4, 4);
+  // Mustache
+  cx.fillStyle = '#4a2800'; cx.fillRect(6, 20, 16, 4);
+  // Overalls
+  cx.fillStyle = '#1a6ed8'; cx.fillRect(2, 24, 24, 8);
+  // Legs
+  cx.fillStyle = '#e52222';
+  if (frame === 0) {
+    cx.fillRect(4, 24, 8, 8); cx.fillRect(16, 24, 8, 8);
+  } else if (frame === 1) {
+    cx.fillRect(2, 24, 10, 8); cx.fillRect(18, 26, 8, 8);
+  } else {
+    cx.fillRect(4, 26, 8, 8); cx.fillRect(16, 22, 10, 8);
+  }
+  // Shoes
+  cx.fillStyle = '#4a2800'; cx.fillRect(2, 30, 10, 4); cx.fillRect(18, 30, 8, 4);
+  cx.restore();
+}
+
+function drawBlock() {
+  const by = BLK_Y + block.bumpOff;
+  // Shadow border
+  fillRect(BLK_X, by, BS, BS, '#a07010');
+  // Main face
+  fillRect(BLK_X + 2, by + 2, BS - 4, BS - 4, '#e8b820');
+  // Inner highlight
+  fillRect(BLK_X + 3, by + 3, BS - 10, 5, '#f8d860');
+  // "?" label
+  cx.fillStyle = '#fff';
+  cx.font = 'bold 24px monospace';
+  cx.textAlign = 'center';
+  cx.textBaseline = 'middle';
+  cx.fillText('?', BLK_X + BS / 2, Math.round(by) + BS / 2 + 1);
+}
+
+function drawBackBlock() {
+  const by = BLK_Y + backBlock.bumpOff;
+  const active = hitCount > 1;
+  // Shadow border
+  fillRect(BACK_X, by, BS, BS, active ? '#106080' : '#444');
+  // Main face
+  fillRect(BACK_X + 2, by + 2, BS - 4, BS - 4, active ? '#1888b0' : '#666');
+  // Inner highlight
+  fillRect(BACK_X + 3, by + 3, BS - 10, 5, active ? '#40b8e0' : '#888');
+  // "◀" label
+  cx.fillStyle = active ? '#fff' : '#aaa';
+  cx.font = 'bold 19px monospace';
+  cx.textAlign = 'center';
+  cx.textBaseline = 'middle';
+  cx.fillText('◀', BACK_X + BS / 2, Math.round(by) + BS / 2 + 1);
+}
+
+function drawStarBlock() {
+  const by = BLK_Y + starBlock.bumpOff;
+  fillRect(STAR_X, by, BS, BS, '#6030b0');
+  fillRect(STAR_X + 2, by + 2, BS - 4, BS - 4, '#9060e0');
+  fillRect(STAR_X + 3, by + 3, BS - 10, 5, '#c0a0f8');
+  cx.fillStyle = '#fff';
+  cx.font = 'bold 22px monospace';
+  cx.textAlign = 'center';
+  cx.textBaseline = 'middle';
+  cx.fillText('⭐', STAR_X + BS / 2, Math.round(by) + BS / 2 + 1);
+}
+
+function drawStarItem() {
+  for (const si of starItems) {
+    const ix = Math.round(si.x - ITEM_W / 2), iy = Math.round(si.y);
+    cx.save();
+    cx.translate(ix, iy);
+    if (si.type === 'coin') {
+      // 滚动旋转（以圆心为轴）
+      cx.translate(14, 14);
+      cx.rotate(si.rot);
+      cx.translate(-14, -14);
+      // 外圈深金
+      cx.fillStyle = '#c07800';
+      cx.beginPath(); cx.arc(14, 14, 13, 0, Math.PI * 2); cx.fill();
+      // 主面亮金
+      cx.fillStyle = '#ffd700';
+      cx.beginPath(); cx.arc(14, 14, 11, 0, Math.PI * 2); cx.fill();
+      // 左上高光
+      cx.fillStyle = '#fff8a0';
+      cx.beginPath(); cx.arc(10, 10, 4, 0, Math.PI * 2); cx.fill();
+      // 中央 ★
+      cx.fillStyle = '#c07800';
+      cx.font = 'bold 28px monospace';
+      cx.textAlign = 'center'; cx.textBaseline = 'middle';
+      cx.fillText('★', 14, 14);
+    } else if (si.type === 'mushroom') {
+      // Cap
+      cx.fillStyle = '#e52222'; cx.fillRect(0, 0, 28, 16); cx.fillRect(2, -2, 24, 2);
+      // Spots
+      cx.fillStyle = '#fff';
+      cx.fillRect(2, 3, 7, 7); cx.fillRect(12, 2, 7, 7); cx.fillRect(20, 5, 5, 5);
+      // Stem + eyes
+      cx.fillStyle = '#f5c8a0'; cx.fillRect(4, 16, 20, 12);
+      cx.fillStyle = '#000'; cx.fillRect(8, 18, 4, 4); cx.fillRect(16, 18, 4, 4);
+    } else if (si.type === 'turtle') {
+      // Shell
+      cx.fillStyle = '#228b22'; cx.fillRect(2, 0, 24, 16); cx.fillRect(0, 4, 28, 8);
+      // Shell pattern
+      cx.fillStyle = '#1a6b1a'; cx.fillRect(13, 0, 2, 16); cx.fillRect(0, 7, 28, 2);
+      // Head + eyes
+      cx.fillStyle = '#90c040'; cx.fillRect(7, 14, 14, 10);
+      cx.fillStyle = '#000'; cx.fillRect(9, 16, 4, 3); cx.fillRect(15, 16, 4, 3);
+      // Feet
+      cx.fillStyle = '#90c040'; cx.fillRect(0, 16, 8, 12); cx.fillRect(20, 16, 8, 12);
+    } else if (si.type === 'frog') {
+      const hopping = si.y < GND_Y - ITEM_H;
+      // 眼睛鼓包
+      cx.fillStyle = '#2a8c2a';
+      cx.fillRect(5, 2, 7, 6); cx.fillRect(16, 2, 7, 6);
+      cx.fillStyle = '#111';
+      cx.fillRect(7, 3, 4, 4); cx.fillRect(18, 3, 4, 4);
+      cx.fillStyle = '#fff';
+      cx.fillRect(8, 3, 2, 2); cx.fillRect(19, 3, 2, 2);
+      // 身体
+      cx.fillStyle = '#2a8c2a';
+      cx.fillRect(4, 7, 20, 13); cx.fillRect(6, 5, 16, 5);
+      // 肚皮
+      cx.fillStyle = '#88dd88'; cx.fillRect(7, 10, 14, 8);
+      // 嘴
+      cx.fillStyle = '#1a7a1a'; cx.fillRect(9, 17, 10, 2);
+      // 腿（起跳时伸展，落地时蜷缩展开）
+      cx.fillStyle = '#2a8c2a';
+      if (hopping) {
+        cx.fillRect(0, 12, 6, 3); cx.fillRect(22, 12, 6, 3);   // 后腿伸直
+        cx.fillRect(0, 13, 9, 3); cx.fillRect(19, 13, 9, 3);   // 脚掌
+      } else {
+        cx.fillRect(0, 18, 7, 6); cx.fillRect(21, 18, 7, 6);   // 后腿展开
+        cx.fillRect(1, 22, 6, 4); cx.fillRect(21, 22, 6, 4);   // 脚掌
+      }
+    } else if (si.type === 'crab') {
+      // 身体
+      cx.fillStyle = '#cc2200';
+      cx.fillRect(6, 10, 16, 11); cx.fillRect(4, 12, 20, 7);
+      // 高光
+      cx.fillStyle = '#ee4422'; cx.fillRect(8, 12, 12, 3);
+      // 眼柄
+      cx.fillStyle = '#cc2200';
+      cx.fillRect(9, 5, 3, 7); cx.fillRect(16, 5, 3, 7);
+      // 眼睛
+      cx.fillStyle = '#111';
+      cx.fillRect(8, 3, 5, 5); cx.fillRect(15, 3, 5, 5);
+      cx.fillStyle = '#fff';
+      cx.fillRect(9, 3, 2, 2); cx.fillRect(16, 3, 2, 2);
+      // 左蟹钳
+      cx.fillStyle = '#cc2200';
+      cx.fillRect(0, 10, 7, 4);  // 钳臂
+      cx.fillRect(0, 7, 3, 5);   // 上钳
+      cx.fillRect(0, 14, 3, 4);  // 下钳
+      // 右蟹钳
+      cx.fillRect(21, 10, 7, 4);
+      cx.fillRect(25, 7, 3, 5);
+      cx.fillRect(25, 14, 3, 4);
+      // 腿
+      cx.fillStyle = '#aa1800';
+      cx.fillRect(7, 21, 2, 7); cx.fillRect(11, 21, 2, 7);
+      cx.fillRect(15, 21, 2, 7); cx.fillRect(19, 21, 2, 7);
+    }
+    cx.restore();
+  }
+}
+
+function drawCoinAnim() {
+  if (!coin) return;
+  if (coin.phase === 'rise' || coin.phase === 'grow') {
+    const r = 12 * coin.scale;
+    const coinX = Math.round(coin.x), coinY = Math.round(coin.y);
+    // 自旋：用 cos 挤压 X 轴模拟硬币翻转
+    const scaleX = Math.abs(Math.cos(coin.spin * 0.22));
+    cx.save();
+    cx.translate(coinX, coinY);
+    cx.scale(scaleX, 1);
+    // 外圈深金
+    cx.fillStyle = '#c07800';
+    cx.beginPath(); cx.arc(0, 0, r, 0, Math.PI * 2); cx.fill();
+    // 主面亮金
+    cx.fillStyle = '#ffd700';
+    cx.beginPath(); cx.arc(0, 0, r - 2, 0, Math.PI * 2); cx.fill();
+    // 左上高光
+    cx.fillStyle = '#fff8a0';
+    cx.beginPath(); cx.arc(-r * 0.28, -r * 0.28, r * 0.3, 0, Math.PI * 2); cx.fill();
+    // 中央 ★（足够大时显示）
+    if (r >= 14 && scaleX > 0.25) {
+      cx.fillStyle = '#c07800';
+      cx.font = `bold ${Math.round(r * 3.0)}px monospace`;
+      cx.textAlign = 'center';
+      cx.textBaseline = 'middle';
+      cx.fillText('★', 0, 0);
+    }
+    cx.restore();
+  }
+  if (coin.phase === 'burst' && coin.particles.length) {
+    for (const p of coin.particles) {
+      cx.globalAlpha = Math.max(0, p.alpha);
+      cx.fillStyle = p.color;
+      if (p.type === 'star') {
+        cx.font = `bold ${Math.round(p.size)}px monospace`;
+        cx.textAlign = 'center';
+        cx.textBaseline = 'middle';
+        cx.fillText('★', Math.round(p.x), Math.round(p.y));
+      } else {
+        cx.fillRect(Math.round(p.x - p.size / 2), Math.round(p.y - p.size / 2), Math.round(p.size), Math.round(p.size));
+      }
+    }
+    cx.globalAlpha = 1;
+  }
+}
+
+function drawPopup() {
+  if (!popup) return;
+  const isHdr = popup.hdr, isSpecial = popup.special;
+
+  // Overlay
+  cx.fillStyle = 'rgba(0,0,0,0.78)';
+  cx.fillRect(0, 0, W, H);
+
+  // Box
+  const bw = W - 100, bh = 110;
+  const bx = 50, by = (H - bh) / 2;
+
+  if (isSpecial) {
+    cx.fillStyle = '#0d2a0d';
+  } else if (isHdr) {
+    cx.fillStyle = '#2a1000';
+  } else {
+    cx.fillStyle = '#1a1500';
+  }
+  cx.fillRect(bx, by, bw, bh);
+
+  const borderColor = isSpecial ? '#44ff88' : (isHdr ? '#ff8800' : '#ffd700');
+  cx.strokeStyle = borderColor;
+  cx.lineWidth = 3;
+  cx.strokeRect(bx, by, bw, bh);
+
+  // Title
+  cx.fillStyle = isSpecial ? '#88ffaa' : (isHdr ? '#ffaa44' : '#ffd700');
+  cx.textAlign = 'center';
+  cx.textBaseline = 'middle';
+  const fontSize = isSpecial ? 34 : (isHdr ? 30 : 26);
+  cx.font = `bold ${fontSize}px monospace`;
+  cx.fillText(popup.title, W / 2, by + bh / 2 - 10);
+
+  // Hint
+  cx.fillStyle = '#666';
+  cx.font = '13px monospace';
+  cx.fillText('按 Enter / Space 继续', W / 2, by + bh - 16);
+}
+
+function drawCrow() {
+  if (crow.phase === 'fly' && crow.wait > 0) return;
+  const x = Math.round(crow.x), y = Math.round(crow.y);
+  cx.save();
+  cx.translate(x, y);
+  if (crow.phase === 'knocked') {
+    // 以乌鸦中心 (16, 6) 为轴翻转 180°，倒栽葱效果
+    cx.translate(16, 6);
+    cx.rotate(Math.PI);
+    cx.translate(-16, -6);
+  }
+  cx.fillStyle = '#111';
+  cx.fillRect(0, 4, 20, 4);      // body
+  cx.fillRect(18, 1, 8, 8);      // head
+  cx.fillRect(26, 4, 6, 2);      // beak
+  cx.fillStyle = '#ffd700'; cx.fillRect(22, 3, 2, 2); // eye
+  cx.fillStyle = '#111';
+  if (crow.phase === 'knocked') {
+    // 两翼同时展开，表示被击晕
+    cx.fillRect(0, 0, 18, 4);
+    cx.fillRect(0, 8, 18, 4);
+  } else if (crow.frame === 0) {
+    cx.fillRect(0, 0, 18, 4);    // wings up
+  } else {
+    cx.fillRect(0, 8, 18, 4);    // wings down
+  }
+  cx.restore();
+}
+
+function drawBg() {
+  // Sky gradient (flat color for pixel look)
+  fillRect(0, 0, W, H, '#5c94fc');
+
+  // Clouds
+  cx.fillStyle = '#fff';
+  const clouds = [[80,60],[230,40],[400,70],[560,45],[700,65]];
+  for (const [cx2, cy2] of clouds) {
+    cx.fillRect(cx2,     cy2,      64, 20);
+    cx.fillRect(cx2 + 8, cy2 - 12, 48, 16);
+  }
+
+  // Ground top (grass)
+  for (let gx = 0; gx < W; gx += T) {
+    fillRect(gx, GND_Y,     T, 8,        '#228B22');
+    fillRect(gx, GND_Y + 8, T, H - GND_Y - 8, '#8B4513');
+  }
+}
+
+function drawHUD() {
+  cx.fillStyle = 'rgba(0,0,0,0.55)';
+  cx.fillRect(0, 0, W, 30);
+  cx.fillStyle = '#ffd700';
+  cx.font = 'bold 14px monospace';
+  cx.textAlign = 'left';
+  cx.textBaseline = 'middle';
+  cx.fillText(`📦 ${hitCount} / ${TOTAL}`, 12, 15);
+  cx.textAlign = 'center';
+  cx.fillStyle = '#fff';
+  cx.fillText("vibe coding's Super Mario", W / 2, 15);
+  cx.textAlign = 'right';
+  cx.fillStyle = '#aaa';
+  cx.fillText('AI Coding 分享会', W - 46, 15);
+  cx.fillStyle = soundEnabled ? '#fff' : '#666';
+  cx.fillText(soundEnabled ? '🔊' : '🔇', W - 12, 15);
+}
+
+function drawTitle() {
+  // Starry background
+  fillRect(0, 0, W, H, '#1a2a6c');
+  cx.fillStyle = '#fff';
+  for (let i = 0; i < 60; i++) {
+    cx.fillRect((i * 137 + 17) % W, (i * 97 + 23) % (H * 0.85), i % 4 === 0 ? 2 : 1, i % 4 === 0 ? 2 : 1);
+  }
+  cx.textAlign = 'center'; cx.textBaseline = 'middle';
+  cx.fillStyle = '#ffd700';
+  cx.font = 'bold 36px monospace';
+  cx.fillText("vibe coding's", W / 2, H / 2 - 70);
+  cx.fillStyle = '#ff4444';
+  cx.font = 'bold 52px monospace';
+  cx.fillText('Super Mario', W / 2, H / 2 - 10);
+  cx.fillStyle = '#88ff88';
+  cx.font = '20px monospace';
+  cx.fillText('AI Coding 分享会演示', W / 2, H / 2 + 50);
+  cx.fillStyle = '#aaa';
+  cx.font = '16px monospace';
+  cx.fillText('按 Enter 开始', W / 2, H / 2 + 95);
+}
+
+function drawComplete() {
+  fillRect(0, 0, W, H, '#0a1a0a');
+  cx.fillStyle = '#ffd700';
+  for (let i = 0; i < 40; i++) {
+    cx.fillRect((i * 157 + 31) % W, (i * 113 + 41) % H, 3, 3);
+  }
+  cx.textAlign = 'center'; cx.textBaseline = 'middle';
+  cx.fillStyle = '#ffd700';
+  cx.font = 'bold 44px monospace';
+  cx.fillText('🎉  分享完成！', W / 2, H / 2 - 60);
+  cx.fillStyle = '#88ff88';
+  cx.font = '22px monospace';
+  cx.fillText('感谢大家的参与与倾听', W / 2, H / 2);
+  cx.fillStyle = '#55aaff';
+  cx.font = '18px monospace';
+  cx.fillText('一起成长，共同进步', W / 2, H / 2 + 42);
+  cx.fillStyle = '#666';
+  cx.font = '14px monospace';
+  cx.fillText('按 Enter 返回标题', W / 2, H / 2 + 90);
+}
+
+// ─── MAIN DRAW ───────────────────────────────────────────────────────────────
+function draw() {
+  if (gameState === 'title')    { drawTitle();    return; }
+  if (gameState === 'complete') { drawComplete(); return; }
+
+  drawBg();
+  drawCrow();
+  drawBackBlock();
+  drawBlock();
+  drawStarBlock();
+  drawStarItem();
+  drawCoinAnim();
+  drawMario(mario.x, mario.y, mario.dir, mario.frame);
+  drawHUD();
+
+  if (gameState === 'popup') drawPopup();
+}
+
+// ─── LOOP ────────────────────────────────────────────────────────────────────
+function loop() {
+  update();
+  draw();
+  requestAnimationFrame(loop);
+}
+loop();
+</script>
+</body>
+</html>
